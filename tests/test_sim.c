@@ -233,6 +233,123 @@ static void test_outcome_says_where_the_other_train_waits(void)
     line_free(&line);
 }
 
+static void wait_message(const Line *line, int hold_a1, int hold_w2, int train, char *text, size_t len)
+{
+    int holds[2] = { hold_a1, hold_w2 };
+    Timetable plan, actual;
+    simulate(line, NULL, &plan);
+    simulate(line, holds, &actual);
+
+    Scenario sc = { line, holds, &plan, &actual };
+    report_wait(&sc, train, 1, text, len);
+
+    timetable_free(&plan);
+    timetable_free(&actual);
+}
+
+static void test_wait_message_names_the_other_train_and_the_cost(void)
+{
+    Line line = fixture();
+    char text[200];
+
+    wait_message(&line, 6, 0, W2, text, sizeof text);
+    CHECK(strcmp(text, "W2 waits for A1 6 min: booked 08:16, away 08:22, +6 late") == 0);
+    wait_message(&line, 3, 0, W2, text, sizeof text);
+    CHECK(strcmp(text, "W2 waits for A1 3 min: booked 08:16, away 08:19, +3 late") == 0);
+    wait_message(&line, 20, 0, W2, text, sizeof text);
+    CHECK(strcmp(text, "W2 waits for A1 20 min: booked 08:16, away 08:36, +20 late") == 0);
+    wait_message(&line, 0, 6, A1, text, sizeof text);
+    CHECK(strcmp(text, "A1 waits for W2 6 min: booked 08:16, away 08:22, +6 late") == 0);
+
+    /* W2 held 5 reaches the loop at 08:21, so it stands 15 minutes there but
+     * gets away 20 late. The two figures are given apart. */
+    wait_message(&line, 20, 5, W2, text, sizeof text);
+    CHECK(strcmp(text, "W2 waits for A1 15 min: booked 08:16, away 08:36, +20 late") == 0);
+
+    line_free(&line);
+}
+
+/* Alder has one track, so while a long hold keeps A1 standing in it W2 has
+ * nowhere to go: it stays at the loop until A1 has left Alder and run up. */
+static void test_long_hold_keeps_w2_at_the_loop_while_a1_stands_at_alder(void)
+{
+    Line line = fixture();
+    int holds[2] = { 20, 0 };
+    Timetable tt;
+    TrainState a1, w2;
+    simulate(&line, holds, &tt);
+
+    const Visit *loop = &tt.runs[W2].visits[1];
+    CHECK(loop->station == MILL_LOOP);
+    CHECK(loop->arrive == AT(8, 16) && loop->depart == AT(8, 36));
+    CHECK(tt.runs[A1].visits[0].depart == AT(8, 30));
+    CHECK(tt.runs[A1].visits[1].arrive == AT(8, 36));
+
+    train_state_at(&tt, A1, AT(8, 25), &a1);
+    train_state_at(&tt, W2, AT(8, 25), &w2);
+    CHECK(a1.phase == TRAIN_HELD && a1.station == ALDER);
+    CHECK(w2.phase == TRAIN_WAITING && w2.station == MILL_LOOP && w2.blocked_by == A1);
+
+    /* The wait has two causes in turn: A1 on Alder's only track, then A1 on
+     * the single line. */
+    CHECK(loop->n_parts == 2);
+    CHECK(loop->parts[0].from == AT(8, 16) && loop->parts[0].reason == WAIT_STATION);
+    CHECK(loop->parts[1].from == AT(8, 30) && loop->parts[1].reason == WAIT_SECTION);
+    CHECK(loop->parts[0].blocked_by == A1 && loop->parts[1].blocked_by == A1);
+    CHECK(w2.reason == WAIT_STATION);
+    train_state_at(&tt, W2, AT(8, 33), &w2);
+    CHECK(w2.phase == TRAIN_WAITING && w2.reason == WAIT_SECTION);
+
+    timetable_free(&tt);
+    line_free(&line);
+}
+
+static void outcome(const Line *line, int hold_a1, int hold_w2, char *text, size_t len)
+{
+    int holds[2] = { hold_a1, hold_w2 };
+    Timetable plan, actual;
+    simulate(line, NULL, &plan);
+    simulate(line, holds, &actual);
+
+    Scenario sc = { line, holds, &plan, &actual };
+    report_outcome(&sc, text, len);
+
+    timetable_free(&plan);
+    timetable_free(&actual);
+}
+
+static void test_outcome_breaks_a_wait_up_where_its_cause_changes(void)
+{
+    Line line = fixture();
+    char text[1024];
+
+    outcome(&line, 20, 0, text, sizeof text);
+    CHECK(strstr(text, "W2 waits 20 min at Mill Loop (08:16\u201308:36): 14 min blocked behind A1 in Alder, "
+                       "then 6 min waiting for A1 to clear the Alder\u2013Mill Loop section.\n") != NULL);
+
+    /* The parts add up to the time W2 stands, not to how late it is. */
+    outcome(&line, 20, 5, text, sizeof text);
+    CHECK(strstr(text, "W2 waits 15 min at Mill Loop (08:21\u201308:36): 9 min blocked behind A1 in Alder, "
+                       "then 6 min waiting for A1 to clear the Alder\u2013Mill Loop section.\n") != NULL);
+
+    /* A1 is already on the single line when W2 reaches the loop, so these
+     * waits have one cause and stay on one plain line. */
+    outcome(&line, 6, 0, text, sizeof text);
+    CHECK(strstr(text, "W2 waits 6 min at Mill Loop (08:16\u201308:22) for A1 to clear the "
+                       "Alder\u2013Mill Loop section.\n") != NULL);
+    CHECK(strstr(text, "then") == NULL && strstr(text, "blocked") == NULL);
+    outcome(&line, 3, 0, text, sizeof text);
+    CHECK(strstr(text, "W2 waits 3 min at Mill Loop (08:16\u201308:19) for A1 to clear the "
+                       "Alder\u2013Mill Loop section.\n") != NULL);
+    CHECK(strstr(text, "then") == NULL && strstr(text, "blocked") == NULL);
+
+    /* Seven minutes is the first hold that leaves A1 at Alder when W2 gets in. */
+    outcome(&line, 7, 0, text, sizeof text);
+    CHECK(strstr(text, "(08:16\u201308:23): 1 min blocked behind A1 in Alder, then 6 min waiting for A1") != NULL);
+
+    line_free(&line);
+}
+
 static void test_line_without_a_loop_deadlocks(void)
 {
     Line line = parsed(
@@ -250,6 +367,14 @@ static void test_line_without_a_loop_deadlocks(void)
     CHECK(last(&tt.runs[0])->reason == WAIT_STATION);
     CHECK(last(&tt.runs[1])->station == 2);
     CHECK(physically_possible(&line, &tt));
+
+    /* The booking itself jams, so only the origin has a booked time to quote. */
+    Scenario sc = { &line, NULL, &tt, &tt };
+    char text[200];
+    report_wait(&sc, 0, 1, text, sizeof text);
+    CHECK(strcmp(text, "X stuck, blocked by Y") == 0);
+    report_wait(&sc, 1, 0, text, sizeof text);
+    CHECK(strcmp(text, "Y stuck, blocked by X: booked 09:00") == 0);
 
     timetable_free(&tt);
     line_free(&line);
@@ -276,6 +401,11 @@ static void test_following_trains_keep_a_section_apart(void)
     CHECK(tt.runs[1].visits[0].reason == WAIT_SECTION);
     CHECK(last(&tt.runs[1])->arrive == AT(9, 15));
     CHECK(physically_possible(&line, &tt));
+
+    Scenario sc = { &line, NULL, &tt, &tt };
+    char text[200];
+    report_wait(&sc, 1, 0, text, sizeof text);
+    CHECK(strcmp(text, "Y waits for X 3 min: booked 09:02, away 09:05, +3 late") == 0);
 
     timetable_free(&tt);
     line_free(&line);
@@ -352,6 +482,9 @@ int main(void)
     test_every_hold_resolves_at_the_loop();
     test_train_state_follows_the_clock();
     test_outcome_says_where_the_other_train_waits();
+    test_wait_message_names_the_other_train_and_the_cost();
+    test_long_hold_keeps_w2_at_the_loop_while_a1_stands_at_alder();
+    test_outcome_breaks_a_wait_up_where_its_cause_changes();
     test_line_without_a_loop_deadlocks();
     test_following_trains_keep_a_section_apart();
     test_bad_line_files_are_rejected();

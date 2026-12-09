@@ -189,11 +189,22 @@ static void step(Sim *sim, int now, bool *tried)
         }
     }
 
-    /* Record why each train still standing here could not go this minute. */
+    /* Record why each train still standing here could not go this minute,
+     * starting a new part of its wait whenever the cause is a new one. */
     for (int i = 0; i < n; i++) {
         Visit *visit = sim->trains[i].status == STANDING ? last_visit(sim, i) : NULL;
-        if (visit && visit->ready <= now)
-            visit->reason = obstacle(sim, i, &visit->blocked_by);
+        if (!visit || visit->ready > now)
+            continue;
+
+        visit->reason = obstacle(sim, i, &visit->blocked_by);
+        const WaitPart *last = visit->n_parts ? &visit->parts[visit->n_parts - 1] : NULL;
+        if (last && last->reason == visit->reason && last->blocked_by == visit->blocked_by)
+            continue;
+
+        visit->parts = realloc(visit->parts, (size_t)(visit->n_parts + 1) * sizeof *visit->parts);
+        if (!visit->parts)
+            abort();
+        visit->parts[visit->n_parts++] = (WaitPart){ now, visit->reason, visit->blocked_by };
     }
 }
 
@@ -270,8 +281,11 @@ void simulate(const Line *line, const int *holds, Timetable *out)
 
 void timetable_free(Timetable *tt)
 {
-    for (int i = 0; i < tt->n_runs; i++)
+    for (int i = 0; i < tt->n_runs; i++) {
+        for (int k = 0; k < tt->runs[i].n_visits; k++)
+            free(tt->runs[i].visits[k].parts);
         free(tt->runs[i].visits);
+    }
     free(tt->runs);
     memset(tt, 0, sizeof *tt);
 }
@@ -312,5 +326,9 @@ void train_state_at(const Timetable *tt, int train, double minute, TrainState *o
         out->phase = TRAIN_WAITING;
         out->reason = v->reason;
         out->blocked_by = v->blocked_by;
+        for (int k = 0; k < v->n_parts && v->parts[k].from <= minute; k++) {
+            out->reason = v->parts[k].reason;
+            out->blocked_by = v->parts[k].blocked_by;
+        }
     }
 }

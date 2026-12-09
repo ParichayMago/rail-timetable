@@ -52,13 +52,25 @@ static void add_lateness(Text *t, const Scenario *sc, int train)
         add(t, ", on time");
 }
 
-/* Why a train is, or was, kept at a station after it was ready to go. */
+static const char *train_name(const Line *line, int train)
+{
+    return train >= 0 ? line->services[train].name : "another train";
+}
+
+/* The station a train at this call is heading for next. */
+static int station_ahead(const Scenario *sc, int train, const Visit *v)
+{
+    const Service *sv = &sc->line->services[train];
+    return v->station + (sv->to > sv->from ? 1 : -1);
+}
+
+/* Why a train is, or was, kept at a station after it was ready to go, when
+ * there was one cause throughout. */
 static void add_cause(Text *t, const Scenario *sc, int train, const Visit *v)
 {
     const Line *line = sc->line;
-    const Service *sv = &line->services[train];
-    int next = v->station + (sv->to > sv->from ? 1 : -1);
-    const char *other = v->blocked_by >= 0 ? line->services[v->blocked_by].name : "another train";
+    int next = station_ahead(sc, train, v);
+    const char *other = train_name(line, v->blocked_by);
 
     if (v->reason == WAIT_STATION) {
         add(t, "for a free track at %s (taken by %s)", line->stations[next].name, other);
@@ -66,6 +78,90 @@ static void add_cause(Text *t, const Scenario *sc, int train, const Visit *v)
         int low = v->station < next ? v->station : next;
         add(t, "for %s to clear the %s\u2013%s section", other, line->stations[low].name,
             line->stations[low + 1].name);
+    }
+}
+
+/* A wait whose cause changed, part by part: how long each lasted and what
+ * was in the way, like "14 min blocked behind A1 in Alder, then 6 min waiting
+ * for A1 to clear the Alder\u2013Mill Loop section". The last part of a wait
+ * that never ends has no length. */
+static void add_parts(Text *t, const Scenario *sc, int train, const Visit *v)
+{
+    const Line *line = sc->line;
+    int next = station_ahead(sc, train, v);
+    int low = v->station < next ? v->station : next;
+
+    for (int k = 0; k < v->n_parts; k++) {
+        const WaitPart *part = &v->parts[k];
+        const char *other = train_name(line, part->blocked_by);
+        int until = k + 1 < v->n_parts ? v->parts[k + 1].from : v->depart;
+
+        if (k > 0)
+            add(t, ", then ");
+        if (until >= 0)
+            add(t, "%d min ", until - part->from);
+        if (part->reason == WAIT_STATION)
+            add(t, "blocked behind %s in %s", other, line->stations[next].name);
+        else
+            add(t, "waiting for %s to clear the %s\u2013%s section", other, line->stations[low].name,
+                line->stations[low + 1].name);
+    }
+}
+
+/* When the train was booked to leave a station it calls at: the timetable's
+ * departure at its origin, and further on what the run without holds made of
+ * it. False if that run never left there. */
+static bool booked_departure(const Scenario *sc, int train, int station, int *minute)
+{
+    const Service *sv = &sc->line->services[train];
+    const Run *plan = &sc->plan->runs[train];
+
+    if (station == sv->from) {
+        *minute = sv->departure;
+        return true;
+    }
+    for (int k = 0; k < plan->n_visits; k++) {
+        if (plan->visits[k].station == station && plan->visits[k].depart >= 0) {
+            *minute = plan->visits[k].depart;
+            return true;
+        }
+    }
+    return false;
+}
+
+void report_wait(const Scenario *sc, int train, int visit, char *buf, size_t len)
+{
+    const Line *line = sc->line;
+    const Visit *v = &sc->actual->runs[train].visits[visit];
+    bool away = v->depart >= 0;
+    Text t = { buf, len, 0 };
+    char a[CLOCK_LEN];
+    int booked;
+
+    buf[0] = '\0';
+    add(&t, "%s %s", line->services[train].name, away ? "waits" : "stuck");
+    if (v->blocked_by >= 0)
+        add(&t, away ? " for %s" : ", blocked by %s", line->services[v->blocked_by].name);
+    if (away)
+        add(&t, " %d min", v->depart - v->ready);
+
+    const char *sep = ": ";
+    bool has_booking = booked_departure(sc, train, v->station, &booked);
+    if (has_booking) {
+        add(&t, "%sbooked %s", sep, clock_of(booked, a));
+        sep = ", ";
+    }
+    if (away) {
+        add(&t, "%saway %s", sep, clock_of(v->depart, a));
+        if (!has_booking)
+            return;
+        int late = v->depart - booked;
+        if (late > 0)
+            add(&t, ", +%d late", late);
+        else if (late < 0)
+            add(&t, ", %d early", -late);
+        else
+            add(&t, ", on time");
     }
 }
 
@@ -114,15 +210,20 @@ void report_outcome(const Scenario *sc, char *buf, size_t len)
         for (int k = 0; k < run->n_visits; k++) {
             const Visit *v = &run->visits[k];
             const char *where = line->stations[v->station].name;
+            bool one_cause = v->n_parts <= 1;
             if (v->depart > v->ready) {
-                add(&t, "%s waits %d min at %s (%s\u2013%s) ", sv->name, v->depart - v->ready, where,
-                    clock_of(v->ready, a), clock_of(v->depart, b));
+                add(&t, "%s waits %d min at %s (%s\u2013%s)%s", sv->name, v->depart - v->ready, where,
+                    clock_of(v->ready, a), clock_of(v->depart, b), one_cause ? " " : ": ");
             } else if (v->depart < 0 && v->station != sv->to) {
-                add(&t, "%s is stuck at %s from %s, waiting ", sv->name, where, clock_of(v->ready, a));
+                add(&t, "%s is stuck at %s from %s%s", sv->name, where, clock_of(v->ready, a),
+                    one_cause ? ", waiting " : ": ");
             } else {
                 continue;
             }
-            add_cause(&t, sc, i, v);
+            if (one_cause)
+                add_cause(&t, sc, i, v);
+            else
+                add_parts(&t, sc, i, v);
             add(&t, ".\n");
             any_wait = true;
         }

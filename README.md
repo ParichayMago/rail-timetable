@@ -33,6 +33,12 @@ Outcome
   W2 waits 6 min at Mill Loop (08:16–08:22) for A1 to clear the Alder–Mill Loop section.
 ```
 
+When the cause of a wait changes part-way, the outcome gives each part. With A1 held 20 minutes it is still standing on Alder's only track when W2 reaches the loop:
+
+```
+  W2 waits 20 min at Mill Loop (08:16–08:36): 14 min blocked behind A1 in Alder, then 6 min waiting for A1 to clear the Alder–Mill Loop section.
+```
+
 A departure time works in place of the name when only one service leaves then. `railsim` exits 3 if the trains deadlock.
 
 To watch it happen:

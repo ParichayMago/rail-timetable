@@ -9,6 +9,14 @@ typedef enum {
     WAIT_STATION  /* every track at the next station is taken */
 } WaitReason;
 
+/* A stretch of a wait with one cause. It lasts until the next part begins,
+ * or until the train leaves. */
+typedef struct {
+    int from;
+    WaitReason reason;
+    int blocked_by; /* the train in the way */
+} WaitPart;
+
 /* One call at a station. All times are minutes after midnight. */
 typedef struct {
     int station;
@@ -18,6 +26,8 @@ typedef struct {
     int depart;     /* -1 if it never left: the destination, or a deadlock */
     WaitReason reason; /* what last kept it here after ready */
     int blocked_by;    /* the train that was in its way then, or -1 */
+    WaitPart *parts;   /* the wait after ready, split wherever its cause changed */
+    int n_parts;
 } Visit;
 
 typedef struct {
@@ -60,7 +70,7 @@ typedef struct {
     int next_station; /* when running */
     int next_track;
     double progress;  /* 0..1 through the section when running */
-    WaitReason reason;
+    WaitReason reason; /* when waiting: what is in the way at this minute */
     int blocked_by;
 } TrainState;
 

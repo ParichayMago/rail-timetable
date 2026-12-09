@@ -1,0 +1,32 @@
+{
+  "stations": [
+    {
+      "name": "Alder",
+      "km": 0
+    },
+    {
+      "name": "Mill Loop",
+      "km": 6,
+      "passing_tracks": 2
+    },
+    {
+      "name": "West End",
+      "km": 12
+    }
+  ],
+  "minutes_per_section": 6,
+  "services": [
+    {
+      "name": "A1",
+      "from": "Alder",
+      "to": "West End",
+      "departure": "08:10"
+    },
+    {
+      "name": "W2",
+      "from": "West End",
+      "to": "Alder",
+      "departure": "08:10"
+    }
+  ]
+}

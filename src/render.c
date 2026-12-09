@@ -8,8 +8,8 @@
 #define TRAIN_LENGTH 46.0
 #define TRAIN_HEIGHT 16.0
 #define SIDE_MARGIN 110.0
-#define TRACK_Y 128.0
-#define GRAPH_TOP 258.0
+#define TRACK_Y 138.0
+#define GRAPH_TOP 264.0
 #define TWO_PI 6.283185307179586
 
 static const double PALETTE[][3] = {
@@ -70,6 +70,63 @@ static void draw_text(cairo_t *cr, double x, double y, double align, const char 
     cairo_text_extents(cr, text, &ext);
     cairo_move_to(cr, x - align * ext.x_advance, y);
     cairo_show_text(cr, text);
+}
+
+static void rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r)
+{
+    cairo_new_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -TWO_PI / 4, 0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0, TWO_PI / 4);
+    cairo_arc(cr, x + r, y + h - r, r, TWO_PI / 4, TWO_PI / 2);
+    cairo_arc(cr, x + r, y + r, r, TWO_PI / 2, TWO_PI * 3 / 4);
+    cairo_close_path(cr);
+}
+
+/* A train's colour, darkened enough to read as small text. */
+static void text_colour(int train, double rgb[3])
+{
+    render_train_colour(train, rgb);
+    for (int i = 0; i < 3; i++)
+        rgb[i] *= 0.8;
+}
+
+/* A note in a train's colour on a pale patch, so it reads over whatever
+ * lines pass behind it. The patch is kept between the x limits lo and hi. */
+static void draw_note(cairo_t *cr, double x, double baseline, double align, double lo, double hi, int train,
+                      const char *text)
+{
+    cairo_text_extents_t ext;
+    double rgb[3];
+
+    set_font(cr, 11.5, true);
+    cairo_text_extents(cr, text, &ext);
+    double left = x - align * ext.x_advance;
+    left = fmax(lo + 4, fmin(left, hi - 4 - ext.x_advance));
+
+    rounded_rect(cr, left - 4, baseline - 12, ext.x_advance + 8, 16, 3);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.86);
+    cairo_fill(cr);
+
+    text_colour(train, rgb);
+    set_rgb(cr, rgb, 1);
+    cairo_move_to(cr, left, baseline);
+    cairo_show_text(cr, text);
+}
+
+/* True if the train stood at its k-th call longer than it wanted to. */
+static bool waited(const Run *run, int k)
+{
+    const Visit *v = &run->visits[k];
+    bool at_destination = run->finished && k == run->n_visits - 1;
+    return v->depart > v->ready || (v->depart < 0 && !at_destination);
+}
+
+static void wait_text(const Visit *v, char *buf, size_t len)
+{
+    if (v->depart < 0)
+        snprintf(buf, len, "stuck");
+    else
+        snprintf(buf, len, "waits %d min", v->depart - v->ready);
 }
 
 static double track_offset(const Station *st, int track)
@@ -186,10 +243,10 @@ static void draw_track(const Scene *s, cairo_t *cr)
 
         set_rgb(cr, INK, 1);
         set_font(cr, 14, true);
-        draw_text(cr, g->x, TRACK_Y - reach - 24, 0.5, st->name);
+        draw_text(cr, g->x, TRACK_Y - reach - 36, 0.5, st->name);
         set_rgb(cr, FAINT, 1);
         set_font(cr, 11.5, false);
-        draw_text(cr, g->x, TRACK_Y + reach + 32, 0.5, detail);
+        draw_text(cr, g->x, TRACK_Y + reach + 44, 0.5, detail);
     }
 }
 
@@ -265,6 +322,15 @@ static void draw_train(const Scene *s, cairo_t *cr, int train)
         cairo_set_line_width(cr, 1.2);
         cairo_stroke(cr);
     }
+
+    /* Say how long the wait is, on the side of the train away from the
+     * other tracks. */
+    if (st->phase == TRAIN_WAITING) {
+        char text[32];
+        bool above = y < TRACK_Y;
+        wait_text(&s->sc->actual->runs[train].visits[st->visit], text, sizeof text);
+        draw_note(cr, x, above ? y - h - 7 : y + h + 16, 0.5, 0, s->width, train, text);
+    }
 }
 
 static double train_km(const Scene *s, int train)
@@ -293,6 +359,18 @@ typedef struct {
     double km0, km_span;
 } Graph;
 
+static Graph graph_frame(double width, double height, const Scenario *sc)
+{
+    const Line *line = sc->line;
+    int n = line->n_stations;
+    Graph g = {
+        .left = SIDE_MARGIN, .right = width - 44, .top = GRAPH_TOP, .bottom = height - 40,
+        .km0 = line->stations[0].km, .km_span = line->stations[n - 1].km - line->stations[0].km,
+    };
+    render_view_range(sc, &g.start, &g.end);
+    return g;
+}
+
 static double graph_x(const Graph *g, double minute)
 {
     return g->left + (minute - g->start) / (g->end - g->start) * (g->right - g->left);
@@ -301,6 +379,14 @@ static double graph_x(const Graph *g, double minute)
 static double graph_y(const Graph *g, double km)
 {
     return g->top + (km - g->km0) / g->km_span * (g->bottom - g->top);
+}
+
+void render_graph_point(double width, double height, const Scenario *sc, double minute, double km, double *x,
+                        double *y)
+{
+    Graph g = graph_frame(width, height, sc);
+    *x = graph_x(&g, minute);
+    *y = graph_y(&g, km);
 }
 
 /* Traces one run; a train that never leaves a station stays on its line to
@@ -321,16 +407,115 @@ static void trace_run(cairo_t *cr, const Graph *g, const Line *line, const Run *
     }
 }
 
+/* A broad pale stripe along a station's line, for time a train lost there. */
+static void draw_band(cairo_t *cr, int train, double x0, double x1, double y)
+{
+    double rgb[3];
+    render_train_colour(train, rgb);
+    set_rgb(cr, rgb, 0.3);
+    cairo_set_line_width(cr, 11);
+    cairo_move_to(cr, x0, y);
+    cairo_line_to(cr, x1, y);
+    cairo_stroke(cr);
+}
+
+/* Notes sit inside the graph: under the top station's line, over the others. */
+static double note_baseline(const Graph *g, const Line *line, int station)
+{
+    double y = graph_y(g, line->stations[station].km);
+    return station == 0 ? y + 19 : y - 9;
+}
+
+/* Where the run ended against where it was booked to: a stripe along the
+ * destination's line from the booked arrival to the real one, the minutes
+ * late written over it, and the real arrival time beside its end. */
+static void draw_arrival(cairo_t *cr, const Graph *g, const Scenario *sc, int train, bool stripe)
+{
+    const Line *line = sc->line;
+    const Run *run = &sc->actual->runs[train];
+    const Run *plan = &sc->plan->runs[train];
+    char clock[CLOCK_LEN], late_text[32], text[48];
+    int late;
+
+    if (!run->finished)
+        return;
+
+    const Visit *v = &run->visits[run->n_visits - 1];
+    double x = graph_x(g, v->arrive);
+    double y = graph_y(g, line->stations[v->station].km);
+    double baseline = note_baseline(g, line, v->station);
+    bool is_late = report_lateness(sc, train, &late) && late > 0;
+    double booked_x = is_late ? graph_x(g, plan->visits[plan->n_visits - 1].arrive) : x;
+
+    if (stripe) {
+        if (is_late)
+            draw_band(cr, train, booked_x, x, y);
+        return;
+    }
+
+    format_clock(v->arrive, clock);
+    snprintf(late_text, sizeof late_text, "%d min late", late);
+
+    cairo_text_extents_t ext;
+    set_font(cr, 11.5, true);
+    cairo_text_extents(cr, late_text, &ext);
+
+    if (!is_late) {
+        draw_note(cr, x + 9, baseline, 0, g->left, g->right, train, clock);
+    } else if (x - booked_x >= ext.x_advance + 20) {
+        draw_note(cr, (booked_x + x) / 2, baseline, 0.5, g->left, g->right, train, late_text);
+        draw_note(cr, x + 9, baseline, 0, g->left, g->right, train, clock);
+    } else {
+        /* Too short a gap to write in: put both beside the arrival. */
+        snprintf(text, sizeof text, "%s, %s", clock, late_text);
+        draw_note(cr, x + 9, baseline, 0, g->left, g->right, train, text);
+    }
+}
+
+/* The service's name on its line, halfway along its first section. */
+static void draw_line_name(cairo_t *cr, const Graph *g, const Scenario *sc, int train)
+{
+    const Line *line = sc->line;
+    const Run *run = &sc->actual->runs[train];
+    const char *name = line->services[train].name;
+    cairo_text_extents_t ext;
+    double rgb[3];
+
+    if (run->n_visits == 0)
+        return;
+
+    const Visit *v = &run->visits[0];
+    double x = graph_x(g, v->arrive);
+    double y = graph_y(g, line->stations[v->station].km);
+    if (v->depart >= 0) {
+        const Visit *next = &run->visits[1];
+        x = (graph_x(g, v->depart) + graph_x(g, next->arrive)) / 2;
+        y = (y + graph_y(g, line->stations[next->station].km)) / 2;
+    }
+
+    set_font(cr, 11, true);
+    cairo_text_extents(cr, name, &ext);
+    double w = ext.x_advance + 12, h = 17;
+    x = fmax(g->left + w / 2 + 2, fmin(x, g->right - w / 2 - 2));
+    y = fmax(g->top + h / 2 + 2, fmin(y, g->bottom - h / 2 - 2));
+
+    render_train_colour(train, rgb);
+    rounded_rect(cr, x - w / 2, y - h / 2, w, h, 4);
+    set_rgb(cr, rgb, 1);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgb(cr, 1, 1, 1);
+    cairo_set_line_width(cr, 1.5);
+    cairo_stroke(cr);
+    cairo_move_to(cr, x - ext.x_advance / 2, y + 4);
+    cairo_show_text(cr, name);
+}
+
 static void draw_graph(const Scene *s, cairo_t *cr)
 {
     const Scenario *sc = s->sc;
     const Line *line = sc->line;
     int n = line->n_stations;
-    Graph g = {
-        .left = SIDE_MARGIN, .right = s->width - 44, .top = GRAPH_TOP, .bottom = s->height - 40,
-        .km0 = line->stations[0].km, .km_span = line->stations[n - 1].km - line->stations[0].km,
-    };
-    render_view_range(sc, &g.start, &g.end);
+    Graph g = graph_frame(s->width, s->height, sc);
 
     cairo_set_source_rgb(cr, 1, 1, 1);
     cairo_rectangle(cr, g.left, g.top, g.right - g.left, g.bottom - g.top);
@@ -364,27 +549,60 @@ static void draw_graph(const Scene *s, cairo_t *cr)
     }
 
     cairo_save(cr);
-    cairo_rectangle(cr, g.left, g.top - 4, g.right - g.left, g.bottom - g.top + 8);
+    cairo_rectangle(cr, g.left, g.top - 6, g.right - g.left, g.bottom - g.top + 12);
     cairo_clip(cr);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
 
+    /* Booked runs go down first, broader than the real ones, so each shows
+     * as a dashed edge where a train ran to time and stands clear where it
+     * did not. */
     for (int t = 0; t < line->n_services; t++) {
         double rgb[3];
-        const double dash[] = { 5, 5 };
+        const double dash[] = { 7, 6 };
         render_train_colour(t, rgb);
-
-        set_rgb(cr, rgb, 0.55);
-        cairo_set_line_width(cr, 1.5);
+        set_rgb(cr, rgb, 0.4);
+        cairo_set_line_width(cr, 6);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
         cairo_set_dash(cr, dash, 2, 0);
         trace_run(cr, &g, line, &sc->plan->runs[t]);
         cairo_stroke(cr);
+    }
+    cairo_set_dash(cr, NULL, 0, 0);
 
+    for (int t = 0; t < line->n_services; t++) {
+        const Run *run = &sc->actual->runs[t];
+        for (int k = 0; k < run->n_visits; k++) {
+            const Visit *v = &run->visits[k];
+            if (waited(run, k))
+                draw_band(cr, t, graph_x(&g, v->ready), v->depart >= 0 ? graph_x(&g, v->depart) : g.right,
+                          graph_y(&g, line->stations[v->station].km));
+        }
+        draw_arrival(cr, &g, sc, t, true);
+    }
+
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    for (int t = 0; t < line->n_services; t++) {
+        double rgb[3];
+        render_train_colour(t, rgb);
         set_rgb(cr, rgb, 1);
         cairo_set_line_width(cr, 3);
-        cairo_set_dash(cr, NULL, 0, 0);
         trace_run(cr, &g, line, &sc->actual->runs[t]);
         cairo_stroke(cr);
+    }
+
+    for (int t = 0; t < line->n_services; t++) {
+        const Run *run = &sc->actual->runs[t];
+        for (int k = 0; k < run->n_visits; k++) {
+            const Visit *v = &run->visits[k];
+            char text[32];
+            if (!waited(run, k))
+                continue;
+            double x0 = graph_x(&g, v->ready);
+            double x1 = v->depart >= 0 ? graph_x(&g, v->depart) : g.right;
+            wait_text(v, text, sizeof text);
+            draw_note(cr, (x0 + x1) / 2, note_baseline(&g, line, v->station), 0.5, g.left, g.right, t, text);
+        }
+        draw_arrival(cr, &g, sc, t, false);
     }
 
     cairo_restore(cr);
@@ -408,9 +626,13 @@ static void draw_graph(const Scene *s, cairo_t *cr)
         cairo_stroke(cr);
     }
 
+    /* Names go on last so the moving marker never hides which line is which. */
+    for (int t = 0; t < line->n_services; t++)
+        draw_line_name(cr, &g, sc, t);
+
     set_rgb(cr, FAINT, 1);
     set_font(cr, 11.5, false);
-    draw_text(cr, g.right, g.top - 10, 1, "dashed: booked    solid: as run");
+    draw_text(cr, g.right, g.top - 12, 1, "dashed: booked    solid: as run");
 }
 
 void render_scene(cairo_t *cr, double width, double height, const Scenario *sc, double minute)

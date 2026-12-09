@@ -280,7 +280,9 @@ void train_state_at(const Timetable *tt, int train, double minute, TrainState *o
 {
     const Run *run = &tt->runs[train];
 
-    *out = (TrainState){ .phase = TRAIN_NOT_DUE, .station = -1, .next_station = -1, .blocked_by = -1 };
+    *out = (TrainState){
+        .phase = TRAIN_NOT_DUE, .visit = -1, .station = -1, .next_station = -1, .blocked_by = -1,
+    };
     if (run->n_visits == 0)
         return;
 
@@ -289,6 +291,7 @@ void train_state_at(const Timetable *tt, int train, double minute, TrainState *o
         i++;
 
     const Visit *v = &run->visits[i];
+    out->visit = i;
     out->station = v->station;
     out->track = v->track;
 

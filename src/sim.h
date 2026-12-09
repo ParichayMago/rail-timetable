@@ -54,6 +54,7 @@ typedef enum {
 
 typedef struct {
     TrainPhase phase;
+    int visit;        /* index of the call it is at or last left; -1 if it never took a track */
     int station;      /* where it stands, or the station it last left */
     int track;
     int next_station; /* when running */

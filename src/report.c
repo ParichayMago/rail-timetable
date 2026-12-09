@@ -29,8 +29,7 @@ static const char *clock_of(int minutes, char out[CLOCK_LEN])
     return out;
 }
 
-/* Minutes late at the destination, when both runs got there. */
-static bool lateness(const Scenario *sc, int train, int *late)
+bool report_lateness(const Scenario *sc, int train, int *late)
 {
     const Run *plan = &sc->plan->runs[train];
     const Run *actual = &sc->actual->runs[train];
@@ -43,7 +42,7 @@ static bool lateness(const Scenario *sc, int train, int *late)
 static void add_lateness(Text *t, const Scenario *sc, int train)
 {
     int late;
-    if (!lateness(sc, train, &late))
+    if (!report_lateness(sc, train, &late))
         return;
     if (late > 0)
         add(t, ", %d min late", late);

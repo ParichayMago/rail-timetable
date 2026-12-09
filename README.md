@@ -10,7 +10,7 @@ Needs a C compiler, make and the GTK 3 development files.
 
 ```sh
 make            # builds build/railsim and build/railview
-make test       # simulator and command-line checks
+make test       # simulator, picture and command-line checks
 make test-gui   # drives the viewer on a throwaway Xvfb display; needs xdotool and scrot
 ```
 
@@ -41,7 +41,15 @@ To watch it happen:
 build/railview fixtures/line.json
 ```
 
-Type a number of minutes into a service's Hold box and the run starts again with that hold. The top of the window shows the track with the trains on it; a red dot ahead of a train means it is held or waiting. Below is the time–distance graph, dashed for the booked run and solid for the run with holds. Play, Restart, the time slider and Speed control the clock, and Ctrl+Q closes the window.
+Type a number of minutes into a service's Hold box and the run starts again with that hold. Play, Restart, the time slider and Speed control the clock, and Ctrl+Q closes the window.
+
+The top of the window shows the track with the trains on it. A red dot ahead of a train means it is held or waiting, and a train kept waiting for another has the length of the wait written beside it.
+
+Below is the time–distance graph, with each line tagged with its service name:
+
+- The pale dashed line is the booked path. It never moves, so it shows what the timetable promised.
+- The solid line is the run with holds. It lies on the dashed line while the train is on time and stands clear of it once the train is late.
+- A pale stripe along a station's line marks time lost there. Where a train waits it is labelled with the wait, such as "waits 6 min". At the destination it runs from the booked arrival to the real one and is labelled with the delay, such as "6 min late", with the real arrival time beside it.
 
 `build/railview fixtures/line.json --hold A1=6 --at 08:19 --snapshot loop.png` writes the picture for one moment to a file without opening a window.
 

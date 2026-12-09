@@ -22,6 +22,10 @@ void report_outcome(const Scenario *sc, char *buf, size_t len);
 /* Holds in force, like "A1 held 6 min", or "no holds". */
 void report_holds(const Scenario *sc, char *buf, size_t len);
 
+/* Minutes late at the destination against the plan; false unless both runs
+ * got there. */
+bool report_lateness(const Scenario *sc, int train, int *late);
+
 /* What one train is doing at a given minute. */
 void report_status(const Scenario *sc, int train, double minute, char *buf, size_t len);
 

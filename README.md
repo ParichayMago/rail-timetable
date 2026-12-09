@@ -11,7 +11,7 @@ Needs a C compiler, make and the GTK 3 development files.
 ```sh
 make            # builds build/railsim and build/railview
 make test       # simulator, picture and command-line checks
-make test-gui   # drives the viewer on a throwaway Xvfb display; needs xdotool and scrot
+make test-gui   # types a hold into the live viewer on a throwaway Xvfb display; needs xdotool
 ```
 
 ## Hold a train and see who waits

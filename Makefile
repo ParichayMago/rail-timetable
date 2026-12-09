@@ -25,7 +25,10 @@ $(BUILD)/test_sim: $(BUILD)/test_sim.o $(CORE_OBJS)
 $(BUILD)/test_render: $(BUILD)/test_render.o $(BUILD)/render.o $(CORE_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(CAIRO_LIBS) -lm
 
-$(BUILD)/railview.o: CFLAGS += $(GTK_CFLAGS)
+$(BUILD)/window_probe: $(BUILD)/window_probe.o $(BUILD)/render.o $(CORE_OBJS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(GTK_LIBS) -lm
+
+$(BUILD)/railview.o $(BUILD)/window_probe.o: CFLAGS += $(GTK_CFLAGS)
 $(BUILD)/render.o $(BUILD)/test_render.o: CFLAGS += $(CAIRO_CFLAGS)
 
 $(BUILD)/%.o: src/%.c | $(BUILD)
@@ -43,9 +46,11 @@ test: $(BUILD)/test_sim $(BUILD)/test_render $(BUILD)/railsim
 	$(BUILD)/test_render
 	tests/cli.sh
 
-# Drives the viewer on a throwaway X display.
-test-gui: $(BUILD)/railview
-	tests/viewer.sh
+# Drives the viewer on a throwaway X display and reads its window back.
+# viewer.sh exits 77 when it had to skip, which it says and which is not a
+# failure.
+test-gui: $(BUILD)/railview $(BUILD)/window_probe
+	tests/viewer.sh || [ $$? -eq 77 ]
 
 clean:
 	rm -rf $(BUILD)

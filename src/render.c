@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define TRACK_GAP 26.0
 #define LOOP_HALF 48.0
@@ -11,6 +12,11 @@
 #define TRACK_Y 138.0
 #define GRAPH_TOP 264.0
 #define TWO_PI 6.283185307179586
+#define NOTE_LEN 200
+#define NOTE_PITCH 14.0
+/* Blank graph kept to the right of the last minute on show, so that there is
+ * room to write beside the last arrival. */
+#define GRAPH_OVERRUN 48.0
 
 static const double PALETTE[][3] = {
     { 0.78, 0.22, 0.17 }, { 0.12, 0.42, 0.70 }, { 0.18, 0.54, 0.31 },
@@ -90,27 +96,64 @@ static void text_colour(int train, double rgb[3])
         rgb[i] *= 0.8;
 }
 
-/* A note in a train's colour on a pale patch, so it reads over whatever
- * lines pass behind it. The patch is kept between the x limits lo and hi. */
-static void draw_note(cairo_t *cr, double x, double baseline, double align, double lo, double hi, int train,
-                      const char *text)
+typedef struct {
+    double x, y, w, h;
+} Box;
+
+/* Copies the first line of a note into `line` and returns the rest of the
+ * note, or NULL after its last line. */
+static const char *next_line(const char *text, char line[NOTE_LEN])
 {
-    cairo_text_extents_t ext;
-    double rgb[3];
+    size_t n = strcspn(text, "\n");
+    snprintf(line, NOTE_LEN, "%.*s", (int)n, text);
+    return text[n] ? text + n + 1 : NULL;
+}
+
+/* The patch a note would take up, kept between the x limits lo and hi. A
+ * note runs to a new line at each '\n'; baseline is that of its last line,
+ * and align is as for draw_text. */
+static Box note_box(cairo_t *cr, double x, double baseline, double align, double lo, double hi, const char *text)
+{
+    char line[NOTE_LEN];
+    double width = 0;
+    int lines = 0;
 
     set_font(cr, 11.5, true);
-    cairo_text_extents(cr, text, &ext);
-    double left = x - align * ext.x_advance;
-    left = fmax(lo + 4, fmin(left, hi - 4 - ext.x_advance));
+    while (text) {
+        cairo_text_extents_t ext;
+        text = next_line(text, line);
+        cairo_text_extents(cr, line, &ext);
+        width = fmax(width, ext.x_advance);
+        lines++;
+    }
 
-    rounded_rect(cr, left - 4, baseline - 12, ext.x_advance + 8, 16, 3);
+    double left = x - align * width;
+    double above = NOTE_PITCH * (lines - 1);
+    left = fmax(lo + 4, fmin(left, hi - 4 - width));
+    return (Box){ left - 4, baseline - 12 - above, width + 8, 16 + above };
+}
+
+/* A note in a train's colour on a pale patch, so it reads over whatever
+ * lines pass behind it. */
+static Box draw_note(cairo_t *cr, double x, double baseline, double align, double lo, double hi, int train,
+                     const char *text)
+{
+    Box box = note_box(cr, x, baseline, align, lo, hi, text);
+    char line[NOTE_LEN];
+    double rgb[3];
+
+    rounded_rect(cr, box.x, box.y, box.w, box.h, 3);
     cairo_set_source_rgba(cr, 1, 1, 1, 0.86);
     cairo_fill(cr);
 
     text_colour(train, rgb);
     set_rgb(cr, rgb, 1);
-    cairo_move_to(cr, left, baseline);
-    cairo_show_text(cr, text);
+    for (double y = box.y + 12; text; y += NOTE_PITCH) {
+        text = next_line(text, line);
+        cairo_move_to(cr, box.x + 4, y);
+        cairo_show_text(cr, line);
+    }
+    return box;
 }
 
 /* True if the train stood at its k-th call longer than it wanted to. */
@@ -119,14 +162,6 @@ static bool waited(const Run *run, int k)
     const Visit *v = &run->visits[k];
     bool at_destination = run->finished && k == run->n_visits - 1;
     return v->depart > v->ready || (v->depart < 0 && !at_destination);
-}
-
-static void wait_text(const Visit *v, char *buf, size_t len)
-{
-    if (v->depart < 0)
-        snprintf(buf, len, "stuck");
-    else
-        snprintf(buf, len, "waits %d min", v->depart - v->ready);
 }
 
 static double track_offset(const Station *st, int track)
@@ -154,6 +189,18 @@ static void layout_stations(Scene *s)
         s->geom[i].half = fmin(LOOP_HALF, gap * 0.22);
         s->geom[i].taper = s->geom[i].half * 0.5;
     }
+}
+
+void render_track_point(double width, const Scenario *sc, int station, int track, double *x, double *y)
+{
+    Scene s = { .sc = sc, .width = width };
+    s.geom = calloc((size_t)sc->line->n_stations, sizeof *s.geom);
+    if (!s.geom)
+        abort();
+    layout_stations(&s);
+    *x = s.geom[station].x;
+    *y = TRACK_Y + track_offset(&sc->line->stations[station], track);
+    free(s.geom);
 }
 
 /* How far the single line stops short of a station's centre. */
@@ -323,12 +370,12 @@ static void draw_train(const Scene *s, cairo_t *cr, int train)
         cairo_stroke(cr);
     }
 
-    /* Say how long the wait is, on the side of the train away from the
-     * other tracks. */
+    /* Say what the wait is for and what it costs, on the side of the train
+     * away from the other tracks. */
     if (st->phase == TRAIN_WAITING) {
-        char text[32];
+        char text[NOTE_LEN];
         bool above = y < TRACK_Y;
-        wait_text(&s->sc->actual->runs[train].visits[st->visit], text, sizeof text);
+        report_wait(s->sc, train, st->visit, text, sizeof text);
         draw_note(cr, x, above ? y - h - 7 : y + h + 16, 0.5, 0, s->width, train, text);
     }
 }
@@ -357,6 +404,10 @@ typedef struct {
     double left, right, top, bottom;
     int start, end;
     double km0, km_span;
+    double (*paths)[4]; /* each straight stretch of each booked and real run: x, y, x, y */
+    int n_paths;
+    Box *notes;         /* patches taken by the notes written so far */
+    int n_notes;
 } Graph;
 
 static Graph graph_frame(double width, double height, const Scenario *sc)
@@ -373,7 +424,7 @@ static Graph graph_frame(double width, double height, const Scenario *sc)
 
 static double graph_x(const Graph *g, double minute)
 {
-    return g->left + (minute - g->start) / (g->end - g->start) * (g->right - g->left);
+    return g->left + (minute - g->start) / (g->end - g->start) * (g->right - GRAPH_OVERRUN - g->left);
 }
 
 static double graph_y(const Graph *g, double km)
@@ -389,22 +440,108 @@ void render_graph_point(double width, double height, const Scenario *sc, double 
     *y = graph_y(&g, km);
 }
 
-/* Traces one run; a train that never leaves a station stays on its line to
- * the edge of the graph. */
-static void trace_run(cairo_t *cr, const Graph *g, const Line *line, const Run *run)
+/* The corners of a run's path across the graph, at most two per call; a
+ * train that never leaves a station stays on its line to the edge. */
+static int run_corners(const Graph *g, const Line *line, const Run *run, double (*at)[2])
 {
+    int n = 0;
     for (int k = 0; k < run->n_visits; k++) {
         const Visit *v = &run->visits[k];
         double y = graph_y(g, line->stations[v->station].km);
-        if (k == 0)
-            cairo_move_to(cr, graph_x(g, v->arrive), y);
-        else
-            cairo_line_to(cr, graph_x(g, v->arrive), y);
-        if (v->depart >= 0)
-            cairo_line_to(cr, graph_x(g, v->depart), y);
-        else if (!run->finished)
-            cairo_line_to(cr, g->right, y);
+        at[n][0] = graph_x(g, v->arrive);
+        at[n++][1] = y;
+        if (v->depart < 0 && run->finished)
+            continue;
+        at[n][0] = v->depart >= 0 ? graph_x(g, v->depart) : g->right;
+        at[n++][1] = y;
     }
+    return n;
+}
+
+static void trace_run(cairo_t *cr, const Graph *g, const Line *line, const Run *run)
+{
+    double (*at)[2] = malloc(sizeof *at * 2 * (size_t)(run->n_visits + 1));
+    if (!at)
+        abort();
+    int n = run_corners(g, line, run, at);
+    for (int i = 0; i < n; i++) {
+        if (i == 0)
+            cairo_move_to(cr, at[i][0], at[i][1]);
+        else
+            cairo_line_to(cr, at[i][0], at[i][1]);
+    }
+    free(at);
+}
+
+/* Length of the part of the line from (ax, ay) to (bx, by) that is in the box. */
+static double length_inside(const Box *box, double ax, double ay, double bx, double by)
+{
+    double dx = bx - ax, dy = by - ay, enter = 0, leave = 1;
+    double step[4] = { -dx, dx, -dy, dy };
+    double room[4] = { ax - box->x, box->x + box->w - ax, ay - box->y, box->y + box->h - ay };
+
+    for (int i = 0; i < 4; i++) {
+        if (step[i] == 0) {
+            if (room[i] < 0)
+                return 0;
+        } else if (step[i] < 0) {
+            enter = fmax(enter, room[i] / step[i]);
+        } else {
+            leave = fmin(leave, room[i] / step[i]);
+        }
+    }
+    return leave > enter ? (leave - enter) * hypot(dx, dy) : 0;
+}
+
+/* How much a note in this box would hide: the length of booked and real
+ * path under it, and far more for any of an earlier note. */
+static double hidden_by(const Graph *g, const Box *box)
+{
+    /* The runs are drawn with some breadth, so a patch must miss their
+     * centre lines by a little to leave them whole. */
+    const Box wide = { box->x - 4, box->y - 4, box->w + 8, box->h + 8 };
+    double hidden = 0;
+
+    for (int i = 0; i < g->n_paths; i++)
+        hidden += length_inside(&wide, g->paths[i][0], g->paths[i][1], g->paths[i][2], g->paths[i][3]);
+
+    for (int i = 0; i < g->n_notes; i++) {
+        const Box *other = &g->notes[i];
+        double w = fmin(box->x + box->w, other->x + other->w) - fmax(box->x, other->x);
+        double h = fmin(box->y + box->h, other->y + other->h) - fmax(box->y, other->y);
+        if (w > 0 && h > 0)
+            hidden += w * h;
+    }
+    return hidden;
+}
+
+/* A place a note could go: draw_text's x and align, and the baseline of the
+ * note's last line. */
+typedef struct {
+    double x, baseline, align;
+} Spot;
+
+/* The spot where the note would hide least, and how much that is. A small
+ * charge for coming later in the list keeps the note at the first spot
+ * unless moving it gains something. */
+static Spot least_hiding(cairo_t *cr, const Graph *g, const char *text, const Spot *spots, int n, double *hidden)
+{
+    int best = 0;
+    *hidden = INFINITY;
+    for (int i = 0; i < n; i++) {
+        Box box = note_box(cr, spots[i].x, spots[i].baseline, spots[i].align, g->left, g->right, text);
+        double h = hidden_by(g, &box) + 3 * i;
+        if (h < *hidden) {
+            *hidden = h;
+            best = i;
+        }
+    }
+    return spots[best];
+}
+
+static void draw_note_at(cairo_t *cr, Graph *g, Spot spot, int train, const char *text)
+{
+    g->notes[g->n_notes++] = draw_note(cr, spot.x, spot.baseline, spot.align, g->left, g->right, train, text);
 }
 
 /* A broad pale stripe along a station's line, for time a train lost there. */
@@ -428,13 +565,13 @@ static double note_baseline(const Graph *g, const Line *line, int station)
 
 /* Where the run ended against where it was booked to: a stripe along the
  * destination's line from the booked arrival to the real one, the minutes
- * late written over it, and the real arrival time beside its end. */
-static void draw_arrival(cairo_t *cr, const Graph *g, const Scenario *sc, int train, bool stripe)
+ * late written by it, and the real arrival time beside its end. */
+static void draw_arrival(cairo_t *cr, Graph *g, const Scenario *sc, int train, bool stripe)
 {
     const Line *line = sc->line;
     const Run *run = &sc->actual->runs[train];
     const Run *plan = &sc->plan->runs[train];
-    char clock[CLOCK_LEN], late_text[32], text[48];
+    char clock[CLOCK_LEN], late_text[32], both[48];
     int late;
 
     if (!run->finished)
@@ -453,23 +590,80 @@ static void draw_arrival(cairo_t *cr, const Graph *g, const Scenario *sc, int tr
         return;
     }
 
+    const Spot beside = { x + 9, baseline, 0 };
     format_clock(v->arrive, clock);
-    snprintf(late_text, sizeof late_text, "%d min late", late);
-
-    cairo_text_extents_t ext;
-    set_font(cr, 11.5, true);
-    cairo_text_extents(cr, late_text, &ext);
-
     if (!is_late) {
-        draw_note(cr, x + 9, baseline, 0, g->left, g->right, train, clock);
-    } else if (x - booked_x >= ext.x_advance + 20) {
-        draw_note(cr, (booked_x + x) / 2, baseline, 0.5, g->left, g->right, train, late_text);
-        draw_note(cr, x + 9, baseline, 0, g->left, g->right, train, clock);
-    } else {
-        /* Too short a gap to write in: put both beside the arrival. */
-        snprintf(text, sizeof text, "%s, %s", clock, late_text);
-        draw_note(cr, x + 9, baseline, 0, g->left, g->right, train, text);
+        draw_note_at(cr, g, beside, train, clock);
+        return;
     }
+
+    /* The delay goes over the middle of the stripe if the train's own line
+     * leaves room there, else towards its booked end. When the stripe is
+     * too short for either, delay and time go together beside the arrival. */
+    const Spot over[] = { { (booked_x + x) / 2, baseline, 0.5 }, { booked_x, baseline, 0 }, { booked_x - 6, baseline, 1 } };
+    double apart, clock_hides, together;
+    snprintf(late_text, sizeof late_text, "%d min late", late);
+    snprintf(both, sizeof both, "%s, %s", clock, late_text);
+
+    Spot over_stripe = least_hiding(cr, g, late_text, over, 3, &apart);
+    least_hiding(cr, g, clock, &beside, 1, &clock_hides);
+    least_hiding(cr, g, both, &beside, 1, &together);
+
+    if (together < apart + clock_hides) {
+        draw_note_at(cr, g, beside, train, both);
+    } else {
+        draw_note_at(cr, g, over_stripe, train, late_text);
+        draw_note_at(cr, g, beside, train, clock);
+    }
+}
+
+/* Writes what a wait is for and what it costs by its stripe, which runs from
+ * x0 to x1 along the station's line.
+ *
+ * The note is longer than most waits and the lines of both trains meet
+ * around the stripe, so there is seldom room right over it. The note is
+ * tried all along the station's line, above and below, whole and broken in
+ * two after the trains' names, and goes where it hides least of the runs;
+ * between equals, nearest the stripe and on one line. */
+static void draw_wait_note(cairo_t *cr, Graph *g, const Scenario *sc, int train, int visit, double x0, double x1)
+{
+    const Line *line = sc->line;
+    int station = sc->actual->runs[train].visits[visit].station;
+    double y = graph_y(g, line->stations[station].km);
+    double middle = (x0 + x1) / 2;
+    char whole[NOTE_LEN], broken[NOTE_LEN];
+
+    report_wait(sc, train, visit, whole, sizeof whole);
+    snprintf(broken, sizeof broken, "%s", whole);
+    char *colon = strstr(broken, ": ");
+    if (colon)
+        colon[1] = '\n';
+
+    const char *best_text = whole;
+    Spot best = { middle, station > 0 ? y - 9 : y + 19, 0.5 };
+    double least = INFINITY;
+
+    for (int lines = 1; lines <= (colon ? 2 : 1); lines++) {
+        const char *text = lines == 1 ? whole : broken;
+        for (int below = 0; below <= 1; below++) {
+            if (below ? station == line->n_stations - 1 : station == 0)
+                continue;
+            double baseline = below ? y + 19 + NOTE_PITCH * (lines - 1) : y - 9;
+            double width = note_box(cr, g->left, baseline, 0, g->left, g->right, text).w - 8;
+
+            for (double left = g->left + 4; left + width <= g->right - 4; left += 4) {
+                Spot spot = { left, baseline, 0 };
+                Box box = note_box(cr, left, baseline, 0, g->left, g->right, text);
+                double cost = 2 * hidden_by(g, &box) + 0.1 * fabs(left + width / 2 - middle) + 6 * (lines - 1) + below;
+                if (cost < least) {
+                    least = cost;
+                    best = spot;
+                    best_text = text;
+                }
+            }
+        }
+    }
+    draw_note_at(cr, g, best, train, best_text);
 }
 
 /* The service's name on its line, halfway along its first section. */
@@ -523,7 +717,7 @@ static void draw_graph(const Scene *s, cairo_t *cr)
 
     int step = tick_step(g.end - g.start);
     set_font(cr, 11.5, false);
-    for (int m = (g.start + step - 1) / step * step; m <= g.end; m += step) {
+    for (int m = (g.start + step - 1) / step * step; graph_x(&g, m) <= g.right; m += step) {
         char clock[CLOCK_LEN];
         double x = graph_x(&g, m);
         format_clock(m, clock);
@@ -590,20 +784,42 @@ static void draw_graph(const Scene *s, cairo_t *cr)
         cairo_stroke(cr);
     }
 
+    /* Notes keep clear of the runs and of each other. Every run has at most
+     * two stretches per call; every train can be late in, and can wait at
+     * each of its calls. */
+    g.paths = calloc((size_t)line->n_services * 4 * (size_t)(n + 1), sizeof *g.paths);
+    g.notes = calloc((size_t)line->n_services * (size_t)(n + 2), sizeof *g.notes);
+    double (*at)[2] = calloc(2 * (size_t)(n + 1), sizeof *at);
+    if (!g.paths || !g.notes || !at)
+        abort();
+    for (int t = 0; t < line->n_services; t++) {
+        const Run *runs[] = { &sc->plan->runs[t], &sc->actual->runs[t] };
+        for (int r = 0; r < 2; r++) {
+            int corners = run_corners(&g, line, runs[r], at);
+            for (int i = 0; i + 1 < corners; i++, g.n_paths++) {
+                double *path = g.paths[g.n_paths];
+                path[0] = at[i][0];
+                path[1] = at[i][1];
+                path[2] = at[i + 1][0];
+                path[3] = at[i + 1][1];
+            }
+        }
+    }
+    free(at);
+
+    for (int t = 0; t < line->n_services; t++)
+        draw_arrival(cr, &g, sc, t, false);
     for (int t = 0; t < line->n_services; t++) {
         const Run *run = &sc->actual->runs[t];
         for (int k = 0; k < run->n_visits; k++) {
             const Visit *v = &run->visits[k];
-            char text[32];
-            if (!waited(run, k))
-                continue;
-            double x0 = graph_x(&g, v->ready);
-            double x1 = v->depart >= 0 ? graph_x(&g, v->depart) : g.right;
-            wait_text(v, text, sizeof text);
-            draw_note(cr, (x0 + x1) / 2, note_baseline(&g, line, v->station), 0.5, g.left, g.right, t, text);
+            if (waited(run, k))
+                draw_wait_note(cr, &g, sc, t, k, graph_x(&g, v->ready),
+                               v->depart >= 0 ? graph_x(&g, v->depart) : g.right);
         }
-        draw_arrival(cr, &g, sc, t, false);
     }
+    free(g.notes);
+    free(g.paths);
 
     cairo_restore(cr);
 

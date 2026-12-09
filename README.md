@@ -49,13 +49,13 @@ build/railview fixtures/line.json
 
 Type a number of minutes into a service's Hold box and the run starts again with that hold. Play, Restart, the time slider and Speed control the clock, and Ctrl+Q closes the window.
 
-The top of the window shows the track with the trains on it. A red dot ahead of a train means it is held or waiting, and a train kept waiting for another has the length of the wait written beside it.
+The top of the window shows the track with the trains on it. A red dot ahead of a train means it is held or waiting. A train kept waiting for another has the message to pass on written beside it: who it waits for and how long it stands, then when it was booked away, when it gets away, and how late that is, as in "W2 waits for A1 15 min: booked 08:16, away 08:36, +20 late". Standing time and lateness are separate figures; they differ when the train was already late on reaching the station.
 
 Below is the time–distance graph, with each line tagged with its service name:
 
 - The pale dashed line is the booked path. It never moves, so it shows what the timetable promised.
 - The solid line is the run with holds. It lies on the dashed line while the train is on time and stands clear of it once the train is late.
-- A pale stripe along a station's line marks time lost there. Where a train waits it is labelled with the wait, such as "waits 6 min". At the destination it runs from the booked arrival to the real one and is labelled with the delay, such as "6 min late", with the real arrival time beside it.
+- A pale stripe along a station's line marks time lost there. Where a train waits, the same message as on the track is written near the stripe, wherever it hides least of the lines. At the destination the stripe runs from the booked arrival to the real one and is labelled with the delay, such as "6 min late", with the real arrival time beside it.
 
 `build/railview fixtures/line.json --hold A1=6 --at 08:19 --snapshot loop.png` writes the picture for one moment to a file without opening a window.
 

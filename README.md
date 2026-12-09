@@ -3,3 +3,52 @@
 First try: delay a train on a single-track line and watch at the passing loop. Later grow into platforms, recovery and replay.
 
 fixtures/line.json describes a single-track railway with a central passing loop and two opposing services, including the 08:10.
+
+## Build
+
+Needs a C compiler, make and the GTK 3 development files.
+
+```sh
+make            # builds build/railsim and build/railview
+make test       # simulator and command-line checks
+make test-gui   # drives the viewer on a throwaway Xvfb display; needs xdotool and scrot
+```
+
+## Hold a train and see who waits
+
+Both services in the fixture leave at 08:10, A1 from Alder and W2 from West End, so a hold names the service:
+
+```sh
+build/railsim fixtures/line.json --hold A1=6
+```
+
+```
+W2  West End → Alder, booked 08:10
+    West End   dep 08:10
+    Mill Loop  arr 08:16  dep 08:22  waits 6 min for A1
+    Alder      arr 08:28, 6 min late
+
+Outcome
+  A1 is held 6 min at Alder, from its booked 08:10 until 08:16.
+  W2 waits 6 min at Mill Loop (08:16–08:22) for A1 to clear the Alder–Mill Loop section.
+```
+
+A departure time works in place of the name when only one service leaves then. `railsim` exits 3 if the trains deadlock.
+
+To watch it happen:
+
+```sh
+build/railview fixtures/line.json
+```
+
+Type a number of minutes into a service's Hold box and the run starts again with that hold. The top of the window shows the track with the trains on it; a red dot ahead of a train means it is held or waiting. Below is the time–distance graph, dashed for the booked run and solid for the run with holds. Play, Restart, the time slider and Speed control the clock, and Ctrl+Q closes the window.
+
+`build/railview fixtures/line.json --hold A1=6 --at 08:19 --snapshot loop.png` writes the picture for one moment to a file without opening a window.
+
+## How trains move
+
+- Stations are taken in km order. The track between each neighbouring pair is one section, takes `minutes_per_section` to run, and holds one train at a time.
+- A station holds one train unless it sets `passing_tracks`. That includes the two ends of the line, so opposing trains can only pass at a loop.
+- A train leaves a station as soon as the section ahead is empty and a track is free at the next station, which it reserves. When two trains want the same section, the one that has been ready longer goes first, then the one listed first in the file.
+- A train is in service from its booked departure until it reaches its destination. A hold keeps it on its origin track for that many minutes after its booked departure.
+- All departure times are on the same day, so a 00:05 is earlier than a 23:50.
